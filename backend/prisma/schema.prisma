@@ -1,0 +1,388 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum DeploymentEnvironment {
+  PRODUCTION
+  STAGING
+  DEVELOPMENT
+}
+
+enum DeploymentTrackingMode {
+  LATEST
+  PINNED_TAG
+}
+
+enum CustomerTier {
+  ENTERPRISE
+  STRATEGIC
+  GROWTH
+}
+
+enum LockfilePatchStrategy {
+  GIT_DB_PACKAGE_JSON_ONLY
+  RUNNER_LOCKFILE_SYNC
+  COPILOT_AGENT_ISSUE
+}
+
+enum SbomReportStatus {
+  IDLE
+  GENERATING
+  COMPLETE
+  FAILED
+}
+
+enum FindingStatus {
+  OPEN
+  PR_OPENED
+  ISSUE_OPENED
+  PATCHED
+  WAIVED
+}
+
+enum NotificationEventType {
+  NEW_VULNERABILITY
+  THRESHOLD_ESCALATION
+  REMEDIATION_PR_OPENED
+  REMEDIATION_ISSUE_OPENED
+  SLA_BREACH_ALERT
+  CUSTOMER_CONSOLIDATED_COMM
+}
+
+enum GitHubOrgRole {
+  ORG_ADMIN
+  SECURITY_LEAD
+  MEMBER
+}
+
+/// GitHub Organization boundary — all configuration, Products, Repositories, and Customers are shared by members of this GitHub Org
+model GitHubOrganization {
+  id                             String                  @id @default(cuid())
+  githubOrgId                    Int                     @unique
+  orgLogin                       String                  @unique
+  displayName                    String
+  avatarUrl                      String                  @default("")
+  githubAppInstallationId        Int?
+  onboardingCompleted            Boolean                 @default(false)
+  onboardingCompletedAt          DateTime?
+  copilotEnabled                 Boolean                 @default(true)
+  defaultAdminEmails             String[]
+  resendFromAddress              String                  @default("security-alerts@blastsurface.io")
+  defaultLockfileStrategy        LockfilePatchStrategy   @default(GIT_DB_PACKAGE_JSON_ONLY)
+  defaultEnableCopilotPatchAgent Boolean                 @default(true)
+  defaultCopilotCooldownDays     Int                     @default(30)
+  defaultRetentionMonthsAfterFix Int                     @default(6)
+  criticalSlaDays                Int                     @default(14)
+  highSlaDays                    Int                     @default(30)
+  updatedByLogin                 String                  @default("system")
+  createdAt                      DateTime                @default(now())
+  updatedAt                      DateTime                @updatedAt
+
+  products                       Product[]
+  repositories                   Repository[]
+  customers                      Customer[]
+  consolidatedComms              CustomerCommRecord[]
+  notifications                  NotificationLog[]
+}
+
+/// GitHub App User-to-Server OAuth Session storing encrypted user access token and verified Org memberships
+model GitHubUserSession {
+  id                    String        @id @default(cuid())
+  githubUserId          Int
+  login                 String
+  displayName           String
+  email                 String
+  avatarUrl             String
+  activeOrgLogin        String
+  activeOrgRole         GitHubOrgRole
+  encryptedAccessToken  String
+  delegatedScopes       String[]
+  orgMembershipsJson    Json
+  issuedAt              DateTime      @default(now())
+  expiresAt             DateTime
+
+  @@index([githubUserId])
+  @@index([login])
+  @@index([activeOrgLogin])
+}
+
+/// Top-level Product entity rolling up multiple repositories into a unified dependency graph & risk profile within a GitHub Organization
+model Product {
+  id                        String                      @id @default(cuid())
+  orgLogin                  String                      @default("acme-sec-org")
+  organization              GitHubOrganization          @relation(fields: [orgLogin], references: [orgLogin], onDelete: Cascade)
+  name                      String
+  slug                      String
+  description               String?
+  adminEmails               String[]
+  defaultMitigationConfig   Json
+  defaultMitigationScore    Float                       @default(0.0)
+  lockfileStrategy          LockfilePatchStrategy       @default(GIT_DB_PACKAGE_JSON_ONLY)
+  enableCopilotPatchAgent   Boolean                     @default(true)
+  copilotCooldownDays       Int                         @default(30)
+  retentionMonthsAfterFix   Int                         @default(6)
+  maxRiskScore              Float                       @default(0.0)
+  riskDensity               Float                       @default(0.0)
+  totalDeduplicatedPackages Int                         @default(0)
+  createdAt                 DateTime                    @default(now())
+  updatedAt                 DateTime                    @updatedAt
+
+  repositories              Repository[]
+  customerDeployments       CustomerProductDeployment[]
+  notifications             NotificationLog[]
+
+  @@unique([orgLogin, slug])
+  @@index([orgLogin])
+}
+
+model Repository {
+  id                String                     @id @default(cuid())
+  orgLogin          String                     @default("acme-sec-org")
+  organization      GitHubOrganization         @relation(fields: [orgLogin], references: [orgLogin], onDelete: Cascade)
+  githubId          Int                        @unique
+  owner             String
+  name              String
+  defaultBranch     String                     @default("main")
+  availableTags     String[]
+  productId         String
+  product           Product                    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  totalDependencies Int                        @default(0)
+  riskDensity       Float                      @default(0.0)
+  sbomReportStatus  SbomReportStatus           @default(IDLE)
+  sbomReportId      String?
+  lastScannedAt     DateTime?
+  lastCommitAt      DateTime?
+  createdAt         DateTime                   @default(now())
+  updatedAt         DateTime                   @updatedAt
+
+  dependencies      DependencyMap[]
+  findings          RepoVulnerabilityFinding[]
+
+  @@unique([owner, name])
+  @@index([orgLogin])
+  @@index([productId])
+}
+
+/// Customer entity that may deploy 1..N Products across multiple environments, scored by Maximum Risk within a GitHub Organization
+model Customer {
+  id                   String                      @id @default(cuid())
+  orgLogin             String                      @default("acme-sec-org")
+  organization         GitHubOrganization          @relation(fields: [orgLogin], references: [orgLogin], onDelete: Cascade)
+  name                 String
+  slug                 String
+  tier                 CustomerTier                @default(ENTERPRISE)
+  contactEmails        String[]
+  maxRiskScore         Float                       @default(0.0)
+  riskDensity          Float                       @default(0.0)
+  activeFindingCount   Int                         @default(0)
+  criticalFindingCount Int                         @default(0)
+  createdAt            DateTime                    @default(now())
+  updatedAt            DateTime                    @updatedAt
+
+  deployments          CustomerProductDeployment[]
+  consolidatedComms    CustomerCommRecord[]
+
+  @@unique([orgLogin, slug])
+  @@index([orgLogin])
+}
+
+/// Links a Customer to a Product and Environment, supporting LATEST or PINNED_TAG and mitigation overrides
+model CustomerProductDeployment {
+  id                           String                 @id @default(cuid())
+  customerId                   String
+  productId                    String
+  environment                  DeploymentEnvironment  @default(PRODUCTION)
+  trackingMode                 DeploymentTrackingMode @default(LATEST)
+  pinnedReleaseTag             String?
+  useProductDefaultMitigations Boolean                @default(true)
+  hostingMitigationConfig      Json
+  effectiveMitigationScore     Float                  @default(0.0)
+  maxRiskScore                 Float                  @default(0.0)
+  riskDensity                  Float                  @default(0.0)
+  createdAt                    DateTime               @default(now())
+  updatedAt                    DateTime               @updatedAt
+
+  customer                     Customer               @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  product                      Product                @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, productId, environment])
+  @@index([productId])
+}
+
+/// Globally deduplicated package catalog across all products and repositories
+model Package {
+  id              String                     @id @default(cuid())
+  ecosystem       String                     @default("npm")
+  name            String
+  version         String
+  purl            String                     @unique
+  lastOsvSyncedAt DateTime?
+  createdAt       DateTime                   @default(now())
+
+  dependentRepos  DependencyMap[]
+  vulnerabilities PackageVulnerability[]
+  findings        RepoVulnerabilityFinding[]
+
+  @@unique([ecosystem, name, version])
+  @@index([name])
+}
+
+model DependencyMap {
+  id           String     @id @default(cuid())
+  repositoryId String
+  packageId    String
+  gitRef       String     @default("latest") // "latest" or pinned tag e.g. "v2.4.0"
+  isDirect     Boolean    @default(true)
+  manifestPath String     @default("package.json")
+  discoveredAt DateTime   @default(now())
+
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  package      Package    @relation(fields: [packageId], references: [id], onDelete: Cascade)
+
+  @@unique([repositoryId, packageId, gitRef])
+  @@index([packageId])
+}
+
+/// Globally deduplicated CVE / Vulnerability catalog synced once from OSV, FIRST EPSS, and CISA KEV
+model Vulnerability {
+  id               String                     @id // e.g., CVE-2024-29041
+  aliases          String[]
+  summary          String
+  details          String
+  cvssBaseScore    Float
+  attackVector     String                     @default("NETWORK")
+  epssProbability  Float                      @default(0.0)
+  epssPercentile   Float                      @default(0.0)
+  inCisaKev        Boolean                    @default(false)
+  kevDateAdded     DateTime?
+  publishedAt      DateTime                   @default(now())
+  lastEnrichedAt   DateTime                   @default(now())
+  updatedAt        DateTime                   @updatedAt
+
+  affectedPackages PackageVulnerability[]
+  findings         RepoVulnerabilityFinding[]
+
+  @@index([inCisaKev])
+  @@index([epssProbability])
+}
+
+model PackageVulnerability {
+  id               String        @id @default(cuid())
+  packageId        String
+  vulnerabilityId  String
+  fixedVersion     String?       // null when no automated fix exists in OSV
+  isComplexUpgrade Boolean       @default(false)
+  osvRangeJson     Json?
+
+  package          Package       @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  vulnerability    Vulnerability @relation(fields: [vulnerabilityId], references: [id], onDelete: Cascade)
+
+  @@unique([packageId, vulnerabilityId])
+  @@index([vulnerabilityId])
+}
+
+model RepoVulnerabilityFinding {
+  id                       String           @id @default(cuid())
+  repositoryId             String
+  packageId                String
+  vulnerabilityId          String
+  gitRef                   String           @default("latest")
+  riskScore                Float
+  baseFormulaScore         Float
+  hostingMitigationApplied Float            @default(0.0)
+  aiMitigationApplied      Float            @default(0.0)
+  copilotAnalysisDoc       Json?            // Structured Copilot analysis: pathsNotUsed, pathNotExposed, mitigatingFactors, markdownDocument
+  lastCopilotEvaluatedAt   DateTime?
+  status                   FindingStatus    @default(OPEN)
+  remediationPrNumber      Int?
+  remediationPrUrl         String?
+  remediationBranch        String?
+  remediationIssueNumber   Int?
+  remediationIssueUrl      String?
+  copilotAssignedToIssue   Boolean          @default(false)
+  discoveredAt             DateTime         @default(now())
+  resolvedAt               DateTime?
+  slaDueAt                 DateTime
+  updatedAt                DateTime         @updatedAt
+
+  repository               Repository       @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  package                  Package          @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  vulnerability            Vulnerability    @relation(fields: [vulnerabilityId], references: [id], onDelete: Cascade)
+  comments                 FindingComment[]
+  waivers                  FindingWaiver[]
+
+  @@unique([repositoryId, packageId, vulnerabilityId, gitRef])
+  @@index([status, riskScore])
+  @@index([vulnerabilityId])
+  @@index([resolvedAt])
+}
+
+model FindingComment {
+  id        String                   @id @default(cuid())
+  findingId String
+  author    String
+  body      String
+  createdAt DateTime                 @default(now())
+
+  finding   RepoVulnerabilityFinding @relation(fields: [findingId], references: [id], onDelete: Cascade)
+
+  @@index([findingId])
+}
+
+model FindingWaiver {
+  id         String                   @id @default(cuid())
+  findingId  String
+  approvedBy String
+  reason     String
+  expiresAt  DateTime
+  active     Boolean                  @default(true)
+  createdAt  DateTime                 @default(now())
+
+  finding    RepoVulnerabilityFinding @relation(fields: [findingId], references: [id], onDelete: Cascade)
+
+  @@index([findingId, active])
+}
+
+/// Stores 1-per-customer consolidated non-technical security communications across selected Products
+model CustomerCommRecord {
+  id                   String             @id @default(cuid())
+  orgLogin             String             @default("acme-sec-org")
+  organization         GitHubOrganization @relation(fields: [orgLogin], references: [orgLogin], onDelete: Cascade)
+  customerId           String
+  selectedProductIds   String[]
+  customerMaxRiskScore Float
+  subject              String
+  markdownBody         String
+  placeholdersJson     Json
+  generatedAt          DateTime           @default(now())
+  sentAt               DateTime?
+  resendEmailId        String?
+
+  customer             Customer           @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([orgLogin])
+  @@index([customerId])
+}
+
+model NotificationLog {
+  id            String                @id @default(cuid())
+  orgLogin      String                @default("acme-sec-org")
+  organization  GitHubOrganization    @relation(fields: [orgLogin], references: [orgLogin], onDelete: Cascade)
+  productId     String?
+  customerId    String?
+  findingId     String?
+  eventType     NotificationEventType
+  recipients    String[]
+  subject       String
+  resendEmailId String
+  deliveredAt   DateTime              @default(now())
+
+  product       Product?              @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([orgLogin])
+  @@index([productId, eventType])
+}

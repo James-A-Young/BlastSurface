@@ -1,0 +1,90 @@
+services:
+  blastsurface-db:
+    image: postgres:17-alpine
+    container_name: blastsurface-prod-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-blastsurface}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Database password required}
+      POSTGRES_DB: ${POSTGRES_DB:-blastsurface}
+    volumes:
+      - postgres_prod_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-blastsurface} -d ${POSTGRES_DB:-blastsurface}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - blastsurface-internal
+
+  # Migration sidecar runner: pre-built standalone container with bundled Prisma CLI & schema
+  blastsurface-migrate:
+    image: ${MIGRATE_IMAGE:-iammind/blast-surface-migrator:latest}
+    container_name: blastsurface-prod-migrate
+    restart: "no"
+    depends_on:
+      blastsurface-db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-blastsurface}:${POSTGRES_PASSWORD}@blastsurface-db:5432/${POSTGRES_DB:-blastsurface}?schema=public
+    networks:
+      - blastsurface-internal
+
+  blastsurface-app:
+    image: ${APP_IMAGE:-iammind/blast-surface:latest}
+    container_name: blastsurface-prod-app
+    restart: unless-stopped
+    depends_on:
+      blastsurface-db:
+        condition: service_healthy
+      blastsurface-migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      HOST: "0.0.0.0"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-blastsurface}:${POSTGRES_PASSWORD}@blastsurface-db:5432/${POSTGRES_DB:-blastsurface}?schema=public
+      
+      # GitHub App User-to-Server OAuth Login, Delegated User Access & Session Security
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET}
+      GITHUB_OAUTH_REDIRECT_URI: ${GITHUB_OAUTH_REDIRECT_URI}
+      SESSION_SECRET: ${SESSION_SECRET}
+      ENFORCE_STRICT_GITHUB_AUTH: ${ENFORCE_STRICT_GITHUB_AUTH:-true}
+
+      # GitHub App Integration & Copilot Entitlement
+      GITHUB_APP_ID: ${GITHUB_APP_ID}
+      GITHUB_PRIVATE_KEY: ${GITHUB_PRIVATE_KEY}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET}
+
+      # Resend API & Feeds
+      RESEND_API_KEY: ${RESEND_API_KEY}
+      RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL:-security-alerts@blastsurface.io}
+    volumes:
+      - blastsurface_app_data:/app/data
+    ports:
+      - "${HOST_APP_PORT:-4000}:4000"
+    networks:
+      - blastsurface-internal
+      - ${REVERSE_PROXY_NETWORK:-blastsurface-internal}
+    labels:
+      # Komodo monitoring & auto-update labels
+      komodo.service.name: "blastsurface-platform"
+      komodo.service.type: "stack"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/api/health | grep '\"status\":\"ok\"' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  postgres_prod_data:
+    name: blastsurface_postgres_prod_data
+  blastsurface_app_data:
+    name: blastsurface_app_data
+
+networks:
+  blastsurface-internal:
+    name: blastsurface-internal
+    driver: bridge

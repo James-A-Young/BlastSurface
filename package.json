@@ -1,0 +1,29 @@
+{
+  "name": "blast-surface",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vulnerability Intelligence & Deterministic Patching Platform (Monorepo)",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "workspaces": [
+    "packages/shared",
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "node --test packages/shared/src/*.test.ts backend/src/*.test.ts backend/src/**/*.test.ts",
+    "test:unit": "node --test packages/shared/src/*.test.ts backend/src/*.test.ts backend/src/**/*.test.ts",
+    "test:e2e": "playwright test",
+    "dev:backend": "npm --workspace=@blast-surface/backend run dev",
+    "dev:frontend": "npm --workspace=@blast-surface/frontend run dev",
+    "db:generate": "npm --workspace=@blast-surface/backend run prisma:generate",
+    "db:migrate": "npm --workspace=@blast-surface/backend run prisma:migrate"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1"
+  }
+}

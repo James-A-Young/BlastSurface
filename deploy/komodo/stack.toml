@@ -1,0 +1,22 @@
+# Komodo Per-Resource / Stack Configuration
+# Documentation: https://komodo.run/docs/configuration/resource/stack
+
+version: "1"
+
+stack:
+  name: "blastsurface-prod"
+  description: "BlastSurface Production Vulnerability Intelligence & Deterministic Patching Platform"
+  server: "production-node-1" # Name of your target Komodo Periphery server/node
+  auto_update: true
+  poll_interval: "5m" # Check for registry/git updates every 5 minutes
+  send_alerts: true
+
+git:
+  repo: "https://github.com/your-org/blastsurface-config.git"
+  branch: "main"
+  path: "compose.yaml"
+
+# Webhook triggers for Komodo (e.g. trigger redeploy when new image published via CI)
+webhook:
+  enabled: true
+  action: "Deploy"
